@@ -45,6 +45,7 @@ const global = @import("../../../global.zig");
 const Overrides = @import("Overrides.zig");
 const scale_util = @import("../scale.zig");
 const DesktopNotifications = @import("../desktop_notifications.zig");
+const webkit = @import("../webkit.zig"); // fork: link-webview
 
 const log = std.log.scoped(.gtk_ghostty_surface);
 
@@ -751,6 +752,9 @@ pub const Surface = extern struct {
         progress_bar_overlay: *gtk.ProgressBar,
         error_page: *adw.StatusPage,
         terminal_page: *gtk.Overlay,
+
+        /// (Fork) The link-webview overlay (banner + web view), if shown.
+        link_webview: ?*gtk.Widget = null,
 
         /// The context for this surface (window, tab, or split)
         context: apprt.surface.NewSurfaceContext = .window,
@@ -1784,9 +1788,131 @@ pub const Surface = extern struct {
         );
     }
 
+    /// (Fork) Show `url` in a web view over this surface's terminal if
+    /// `link-webview` is enabled and `url` is an http(s) URL. Returns false
+    /// if the URL should be opened the usual way instead.
+    pub fn showLinkWebview(
+        self: *Self,
+        kind: apprt.action.OpenUrl.Kind,
+        url: []const u8,
+    ) bool {
+        const priv = self.private();
+        const config = priv.config orelse return false;
+        if (!config.get().@"link-webview") return false;
+        if (!webkit.isWebUrl(url)) return false;
+
+        const alloc = Application.default().allocator();
+        const url_z = alloc.dupeSentinel(u8, url, 0) catch return false;
+        defer alloc.free(url_z);
+
+        // Replace any web view already shown with a fresh one.
+        self.hideLinkWebview();
+
+        const box = gtk.Box.new(.vertical, 0);
+        const box_widget = box.as(gtk.Widget);
+        box_widget.setHexpand(1);
+        box_widget.setVexpand(1);
+        // Opaque background so the terminal never shows through.
+        box_widget.addCssClass("view");
+
+        // The visible text of an OSC 8 hyperlink can differ from its
+        // target, so only for those show where we actually go. Plain
+        // URLs get the whole split.
+        if (kind == .osc8) banner: {
+            const banner_text = std.fmt.allocPrintSentinel(
+                alloc,
+                "OSC 8 link → {s}",
+                .{url},
+                0,
+            ) catch break :banner;
+            defer alloc.free(banner_text);
+            const banner = gtk.Label.new(banner_text.ptr);
+            banner.setEllipsize(.middle);
+            box.append(banner.as(gtk.Widget));
+        }
+
+        const view = webkit.newWebView();
+        view.setHexpand(1);
+        view.setVexpand(1);
+        box.append(view);
+
+        // Capture phase so the page can't swallow the close shortcut.
+        const ec = gtk.EventControllerKey.new();
+        ec.as(gtk.EventController).setPropagationPhase(.capture);
+        _ = gtk.EventControllerKey.signals.key_pressed.connect(
+            ec,
+            *Self,
+            linkWebviewKeyPressed,
+            self,
+            .{},
+        );
+        box_widget.addController(ec.as(gtk.EventController));
+
+        priv.terminal_page.addOverlay(box_widget);
+        priv.link_webview = box_widget;
+        webkit.loadUri(view, url_z);
+        _ = view.grabFocus();
+        return true;
+    }
+
+    /// (Fork) Remove the link-webview overlay, if any, and refocus the
+    /// terminal. The shell has kept running underneath.
+    pub fn hideLinkWebview(self: *Self) void {
+        const priv = self.private();
+        const widget = priv.link_webview orelse return;
+        priv.link_webview = null;
+        priv.terminal_page.removeOverlay(widget);
+        self.grabFocus();
+    }
+
+    /// (Fork) The web view widget, if a link-webview is shown. It is
+    /// always the last child of the overlay box (after the optional banner).
+    fn linkWebviewView(self: *Self) ?*gtk.Widget {
+        const box = self.private().link_webview orelse return null;
+        return box.getLastChild();
+    }
+
+    /// (Fork) True if `action` would act on the hidden terminal while a
+    /// link-webview is shown (window accelerators bypass our key handling).
+    pub fn linkWebviewBlocks(self: *Self, action: input.Binding.Action) bool {
+        if (self.private().link_webview == null) return false;
+        return switch (action) {
+            .copy_to_clipboard,
+            .paste_from_clipboard,
+            .paste_from_selection,
+            .reset,
+            .clear_screen,
+            => true,
+            else => false,
+        };
+    }
+
+    fn linkWebviewKeyPressed(
+        _: *gtk.EventControllerKey,
+        keyval: c_uint,
+        _: c_uint,
+        state: gdk.ModifierType,
+        self: *Self,
+    ) callconv(.c) c_int {
+        if ((keyval == gdk.KEY_x or keyval == gdk.KEY_X) and
+            state.control_mask and state.shift_mask)
+        {
+            self.hideLinkWebview();
+            return 1;
+        }
+        return 0;
+    }
+
     /// Focus this surface. This properly focuses the input part of
     /// our surface.
     pub fn grabFocus(self: *Self) void {
+        // Fork: while a link-webview covers the terminal, focus the page so
+        // keystrokes never reach the hidden shell.
+        if (self.linkWebviewView()) |view| {
+            _ = view.grabFocus();
+            return;
+        }
+
         // Focus the surface, not the render surface, since the surface is
         // what screen readers read.
         _ = self.as(gtk.Widget).grabFocus();
@@ -1931,6 +2057,9 @@ pub const Surface = extern struct {
         const priv = self.private();
 
         self.clearDesktopNotifications();
+
+        // Fork: owned by terminal_page, destroyed with the template.
+        priv.link_webview = null;
 
         if (priv.config) |v| {
             v.unref();

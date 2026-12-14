@@ -778,6 +778,7 @@ pub const Window = extern struct {
         action: input.Binding.Action,
     ) void {
         const surface = self.getActiveSurface() orelse return;
+        if (surface.linkWebviewBlocks(action)) return; // fork: link-webview
         const core_surface = surface.core() orelse return;
         _ = core_surface.performBindingAction(action) catch |err| {
             log.warn("error performing binding action error={}", .{err});

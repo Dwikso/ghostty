@@ -1491,6 +1491,13 @@ link: RepeatableLink = .{},
 /// Available since: 1.2.0
 @"link-previews": LinkPreviews = .true,
 
+/// (Fork, GTK only) Open clicked `http://` and `https://` links in a web
+/// view drawn over the terminal of the surface that was clicked, instead of
+/// the system browser. The web view fills the whole split and the shell
+/// keeps running underneath. Press `ctrl+shift+x` to close it. Other links
+/// (paths, `file://`, other schemes) are opened as usual.
+@"link-webview": bool = false,
+
 /// Whether to start the window in a maximized state. This setting applies
 /// to new windows and does not apply to tabs, splits, etc. However, this setting
 /// will apply to all new windows, not just the first one.

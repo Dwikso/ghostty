@@ -755,6 +755,9 @@ fn addGtk(
         .link_system_libs = &.{"libadwaita-1"},
     });
 
+    // Fork: link-webview (bindings are hand-written in apprt/gtk/webkit.zig)
+    step.root_module.linkSystemLibrary("webkitgtk-6.0", dynamic_link_opts);
+
     if (self.config.x11) {
         // X11 headers
         try translate_c.addImportToModule(b, "x11_c", step.root_module, .{

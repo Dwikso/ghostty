@@ -758,7 +758,8 @@ pub const Application = extern struct {
 
             .open_config => return Action.openConfig(self, value),
 
-            .open_url => Action.openUrl(self, value),
+            // Fork: link-webview may show http(s) URLs in the surface.
+            .open_url => if (!Action.linkWebview(target, value)) Action.openUrl(self, value),
 
             .pwd => Action.pwd(target, value),
 
@@ -2700,6 +2701,18 @@ const Action = struct {
         }
 
         return true;
+    }
+
+    /// (Fork) Show the URL in a web view over the clicked surface if
+    /// `link-webview` allows it. Returns false to open it normally.
+    fn linkWebview(target: apprt.Target, value: apprt.action.OpenUrl) bool {
+        return switch (target) {
+            .app => false,
+            .surface => |core| core.rt_surface.surface.showLinkWebview(
+                value.kind,
+                value.url,
+            ),
+        };
     }
 
     pub fn openUrl(
